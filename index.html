@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Interactive Bézier Rope</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #111;
+      color: #eee;
+      font-family: system-ui, sans-serif;
+    }
+    #info {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      font-size: 12px;
+      background: rgba(0, 0, 0, 0.5);
+      padding: 8px 10px;
+      border-radius: 4px;
+    }
+    canvas {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+<div id="info">
+  Move the mouse to drag the rope target.<br />
+  P0 and P3 are fixed, P1 and P2 follow with springs.
+</div>
+<canvas id="canvas"></canvas>
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+let width = window.innerWidth;
+let height = window.innerHeight;
+canvas.width = width;
+canvas.height = height;
+
+window.addEventListener('resize', () => {
+  width = window.innerWidth;
+  height = window.innerHeight;
+  canvas.width = width;
+  canvas.height = height;
+});
+
+const SPRING_K = 20.0;
+const DAMPING = 6.0;
+const MASS = 1.0;
+
+const DT_SAMPLE = 0.01;
+
+const TANGENT_STEP = 0.1;
+const TANGENT_LENGTH = 40;
+
+let lastTime = performance.now();
+
+let P0 = { x: width * 0.1, y: height * 0.5 };
+let P3 = { x: width * 0.9, y: height * 0.5 };
+
+let P1 = { x: width * 0.3, y: height * 0.3 };
+let P2 = { x: width * 0.7, y: height * 0.7 };
+
+let P1Vel = { x: 0, y: 0 };
+let P2Vel = { x: 0, y: 0 };
+
+let P1Target = { x: P1.x, y: P1.y };
+let P2Target = { x: P2.x, y: P2.y };
+
+let mousePos = { x: width / 2, y: height / 2 };
+
+function updateTargetsFromMouse() {
+  const center = mousePos;
+
+  const vx = P3.x - P0.x;
+  const vy = P3.y - P0.y;
+
+  const len = Math.hypot(vx, vy) || 1;
+  const nx = -vy / len;
+  const ny =  vx / len;
+
+  const distFromMid = center.y - height * 0.5;
+  const bend = distFromMid * 0.7;
+
+  const t1 = 0.3;
+  const t2 = 0.7;
+
+  const mid1x = P0.x + (P3.x - P0.x) * t1;
+  const mid1y = P0.y + (P3.y - P0.y) * t1;
+
+  const mid2x = P0.x + (P3.x - P0.x) * t2;
+  const mid2y = P0.y + (P3.y - P0.y) * t2;
+
+  P1Target.x = mid1x + nx * bend;
+  P1Target.y = mid1y + ny * bend;
+
+  P2Target.x = mid2x + nx * bend;
+  P2Target.y = mid2y + ny * bend;
+}
+
+canvas.addEventListener('mousemove', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  mousePos.x = e.clientX - rect.left;
+  mousePos.y = e.clientY - rect.top;
+  updateTargetsFromMouse();
+});
+
+canvas.addEventListener('mousedown', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  mousePos.x = e.clientX - rect.left;
+  mousePos.y = e.clientY - rect.top;
+  updateTargetsFromMouse();
+});
+
+function cubicBezierPoint(t, P0, P1, P2, P3) {
+  const u = 1 - t;
+  const uu = u * u;
+  const uuu = uu * u;
+  const tt = t * t;
+  const ttt = tt * t;
+
+  const x =
+    uuu * P0.x +
+    3 * uu * t * P1.x +
+    3 * u * tt * P2.x +
+    ttt * P3.x;
+  const y =
+    uuu * P0.y +
+    3 * uu * t * P1.y +
+    3 * u * tt * P2.y +
+    ttt * P3.y;
+
+  return { x, y };
+}
+
+function cubicBezierTangent(t, P0, P1, P2, P3) {
+  const u = 1 - t;
+  const d0x = P1.x - P0.x;
+  const d0y = P1.y - P0.y;
+  const d1x = P2.x - P1.x;
+  const d1y = P2.y - P1.y;
+  const d2x = P3.x - P2.x;
+  const d2y = P3.y - P2.y;
+
+  const x =
+    3 * u * u * d0x +
+    6 * u * t * d1x +
+    3 * t * t * d2x;
+  const y =
+    3 * u * u * d0y +
+    6 * u * t * d1y +
+    3 * t * t * d2y;
+
+  return { x, y };
+}
+
+function updateSpringPoint(pos, vel, target, dt) {
+  const dx = pos.x - target.x;
+  const dy = pos.y - target.y;
+
+  const ax = (-SPRING_K * dx - DAMPING * vel.x) / MASS;
+  const ay = (-SPRING_K * dy - DAMPING * vel.y) / MASS;
+
+  vel.x += ax * dt;
+  vel.y += ay * dt;
+
+  pos.x += vel.x * dt;
+  pos.y += vel.y * dt;
+}
+
+function drawControlPoint(p, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawBezierCurve() {
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#00ffff';
+  ctx.beginPath();
+
+  let first = true;
+  for (let t = 0; t <= 1 + 1e-6; t += DT_SAMPLE) {
+    const pt = cubicBezierPoint(t, P0, P1, P2, P3);
+    if (first) {
+      ctx.moveTo(pt.x, pt.y);
+      first = false;
+    } else {
+      ctx.lineTo(pt.x, pt.y);
+    }
+  }
+  ctx.stroke();
+}
+
+function drawTangents() {
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#ff8800';
+
+  for (let t = 0; t <= 1 + 1e-6; t += TANGENT_STEP) {
+    const pt = cubicBezierPoint(t, P0, P1, P2, P3);
+    const tan = cubicBezierTangent(t, P0, P1, P2, P3);
+
+    const len = Math.hypot(tan.x, tan.y) || 1;
+    const nx = tan.x / len;
+    const ny = tan.y / len;
+
+    const x0 = pt.x - nx * (TANGENT_LENGTH * 0.5);
+    const y0 = pt.y - ny * (TANGENT_LENGTH * 0.5);
+    const x1 = pt.x + nx * (TANGENT_LENGTH * 0.5);
+    const y1 = pt.y + ny * (TANGENT_LENGTH * 0.5);
+
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+  }
+}
+
+function frame(now) {
+  const dt = (now - lastTime) / 1000;
+  lastTime = now;
+
+  updateSpringPoint(P1, P1Vel, P1Target, dt);
+  updateSpringPoint(P2, P2Vel, P2Target, dt);
+
+  ctx.clearRect(0, 0, width, height);
+
+  ctx.strokeStyle = '#333';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(P0.x, P0.y);
+  ctx.lineTo(P3.x, P3.y);
+  ctx.stroke();
+
+  drawBezierCurve();
+  drawTangents();
+
+  drawControlPoint(P0, '#ff5555');
+  drawControlPoint(P3, '#ff5555');
+  drawControlPoint(P1, '#55ff55');
+  drawControlPoint(P2, '#55ff55');
+
+  ctx.strokeStyle = '#8888ff';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(P1Target.x, P1Target.y, 4, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(P2Target.x, P2Target.y, 4, 0, Math.PI * 2);
+  ctx.stroke();
+
+  requestAnimationFrame(frame);
+}
+
+updateTargetsFromMouse();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
